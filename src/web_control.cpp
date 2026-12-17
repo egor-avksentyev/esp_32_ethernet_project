@@ -2817,6 +2817,16 @@ static void executeWebAction(const String& action) {
     return;
   }
 
+  // Голосовой ассистент на кнобе — "volume:<percent>" несёт готовое абсолютное число
+  // (относительная команда "на X% больше/меньше" уже посчитана тем, кто сюда шлёт — ESP32
+  // просто перекладывает результат дальше на Mega как CMD:V<percent>, тем же принципом,
+  // что и у "jump:" выше)
+  if (action.startsWith("volume:")) {
+    megaLinkSendVolumeSeek(action.substring(7).toInt());
+    lastActionSent = 'V';
+    return;
+  }
+
   // Найдено живьём (2026-10-21) — необязательный суффикс "<name>:<count>" (см. knob'овский
   // esp32LinkSendCmdRepeat()): один быстрый оборот энкодера на кнобе раньше слал ОДНО WS-
   // сообщение на каждый физический тик (десятки/сек при быстром вращении) — на слабом Wi-Fi

@@ -63,6 +63,13 @@ void megaLinkSendCommand(char actionLetter);
 // того, что пришло от кнопа (см. esp32_link.h Mega-репозитория за полным описанием)
 void megaLinkSendJump(int index);
 
+// Отправляет "CMD:V<percent>\n" (голосовой ассистент на кнобе) — абсолютная цель Volume в
+// процентах (0..100, Mega сама зажимает на приёме). ESP32 здесь уже посчитал итоговое число
+// (хоть для относительной команды "на X% больше/меньше", хоть для абсолютной "на X%") —
+// сюда приходит готовый результат, Mega не знает и не должна знать, как он был вычислен.
+// См. esp32_link.h Mega-репозитория за тем, как это обрабатывается там (requestVolumeSeek())
+void megaLinkSendVolumeSeek(int percent);
+
 // Отправляет "META:<text>\n" — text без переводов строк, обрезается до разумной длины
 // под однострочный показ на OLED (см. MEGA_LINK_META_MAX_LEN в mega_link.cpp)
 void megaLinkSendMetadata(const char* text);

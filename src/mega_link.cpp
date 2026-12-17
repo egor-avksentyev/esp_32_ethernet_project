@@ -93,6 +93,13 @@ void megaLinkSendJump(int index) {
   MegaSerial.print('\n');
 }
 
+void megaLinkSendVolumeSeek(int percent) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:V");
+  MegaSerial.print(percent);
+  MegaSerial.print('\n');
+}
+
 void megaLinkSendMetadata(const char* text) {
   MegaMutexGuard g;
   MegaSerial.print("META:");
