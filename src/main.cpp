@@ -9,6 +9,7 @@
 #include "arylic_metadata.h"
 #include "motor_ws.h"
 #include "frame_mirror.h"
+#include "voice_assistant.h"
 #include "weather.h"
 
 // true, пока идёт настройка Wi-Fi (своя точка доступа, см. wifi_provisioning.h) — обычная
@@ -126,6 +127,7 @@ void setup() {
     weatherBegin();
     motorWsBegin();
     frameMirrorBegin();
+    voiceAssistantBegin();
   } else {
     // Сохранённой сети нет или она не отвечает (например устройство перенесли в другой дом) —
     // вместо обычной работы поднимаем AP-режим настройки, см. wifi_provisioning.h

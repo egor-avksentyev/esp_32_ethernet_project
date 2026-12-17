@@ -3,6 +3,7 @@
 #include "mega_link.h"
 #include "wifi_setup.h"
 #include "arylic_metadata.h"
+#include "voice_assistant.h"
 #include "weather.h"
 #include <WebServer.h>
 #include <WiFi.h>
@@ -2914,9 +2915,21 @@ static void handleLiveWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size
   if (type == WStype_DISCONNECTED) {
     Serial.printf("[web] live WS client #%u disconnected\n", num);
     gClientWantsBinary[num] = false; // keep anyClientWantsBinary() accurate, see its own comment
+    voiceAssistantHandleClientDisconnected(num);
+    return;
+  }
+  if (type == WStype_BIN) {
+    voiceAssistantHandleBinaryChunk(num, payload, length);
     return;
   }
   if (type != WStype_TEXT) {
+    return;
+  }
+  // "assistant:start"/"assistant:stop" — тот же протокольный приём, что и "mirror:on"/"mirror:off"
+  // ниже: простой текстовый сигнал вперемешку с "cmd:"-командами на этом же сокете, не JSON и не
+  // под префиксом "cmd:". Шлёт кноб (esp32_link.cpp, esp32LinkStartAssistantAudio()/
+  // esp32LinkStopAssistantAudio()), см. voice_assistant.h за полным протоколом.
+  if (voiceAssistantHandleTextMessage(num, payload, length)) {
     return;
   }
   // "mirror:on"/"mirror:off" — см. gClientWantsBinary выше. Не под префиксом "cmd:" (разбирается
