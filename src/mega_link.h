@@ -51,6 +51,21 @@ float megaLinkTemp(uint8_t index);
 bool megaLinkVoltageKnown();
 int megaLinkVoltage();
 
+// Кэш последнего SETTINGS: от Mega (голосовой ассистент, 2026-12-18) — командная цель
+// каждого пункта (не живые показания потенциометра, см. комментарий у megaSettingsKnown в
+// mega_link.cpp и у SETTINGS: в esp32_link.h Mega-репозитория), для device-state контекста
+// в voice_assistant.cpp. megaLinkSettingsKnown() — то же различение "ещё не приходило", что
+// у megaLinkPowerKnown()/megaLinkVoltageKnown() выше
+bool megaLinkSettingsKnown();
+int megaLinkBassDb();
+int megaLinkHighDb();
+int megaLinkVolumePercent();
+int megaLinkSourceIdx();
+int megaLinkEqIdx();
+int megaLinkColorIdx();
+bool megaLinkBypassOn();
+bool megaLinkVuMeterOn();
+
 // Отправляет "CMD:<letter>\n" — letter один из: R L E U D M P S X
 // (right/left/enter/up/down/mute/power/set/exit — тот же словарь действий, что был
 // у WEB_ACTIONS в experiment/ethernet-arylic-webctl/src/web_control.cpp на Mega; X — новое,
@@ -69,6 +84,42 @@ void megaLinkSendJump(int index);
 // сюда приходит готовый результат, Mega не знает и не должна знать, как он был вычислен.
 // См. esp32_link.h Mega-репозитория за тем, как это обрабатывается там (requestVolumeSeek())
 void megaLinkSendVolumeSeek(int percent);
+
+// Отправляет "CMD:B<db>\n"/"CMD:H<db>\n" (голосовой ассистент, 2026-12-18) — абсолютная цель
+// Bass/High в дБ (-10..+10, Mega зажимает на приёме), симметрично megaLinkSendVolumeSeek()
+void megaLinkSendBassSeek(int db);
+void megaLinkSendHighSeek(int db);
+
+// Отправляет "CMD:O<index>\n" (голосовой ассистент) — абсолютный выбор Source
+// (0..SOURCE_COUNT-1 на стороне Mega, см. sourceNames[] там же)
+void megaLinkSendSourceSelect(int index);
+
+// Отправляет "CMD:Q<index>\n" (голосовой ассистент) — абсолютный выбор EQ-пресета
+// (0..EQ_COUNT-1 на стороне Mega, см. eqPresets[] там же)
+void megaLinkSendEqSelect(int index);
+
+// Отправляет "CMD:C<name>\n" (голосовой ассистент) — абсолютный выбор цвета колец по имени
+// (ringColorPalette[] на стороне Mega, например "Red"/"Blue" — регистр не важен, поиск там).
+// name без двоеточия/переноса строки
+void megaLinkSendColorSelect(const char* name);
+
+// Отправляет "CMD:N<0|1>\n"/"CMD:Y<0|1>\n" (голосовой ассистент) — абсолютное вкл/выкл
+// VU Meter/Bypass, независимо от того, что сейчас открыто на экране Mega
+void megaLinkSendVuMeter(bool on);
+void megaLinkSendBypass(bool on);
+
+// Отправляет "CMD:G<percent>\n"/"CMD:I<percent>\n" (голосовой ассистент) — абсолютная
+// яркость колец (LED)/дисплея (Display) в пункте меню Dimmer на стороне Mega (0..100)
+void megaLinkSendRingBrightness(int percent);
+void megaLinkSendDisplayBrightness(int percent);
+
+// Абсолютное вкл/выкл питания (голосовой ассистент, 2026-12-20 — раньше у ассистента вообще не
+// было инструмента на это, команда "выключи всё" ничем не могла быть выполнена). CMD:P на
+// стороне Mega — ТОЛЬКО переключатель (как физическая кнопка Power на пульте, см. case 'P' в
+// esp32_link.cpp Mega-репозитория) — абсолютность обеспечивается здесь: шлём CMD:P, только если
+// последнее известное состояние (megaLinkIsPoweredOn(), из POWER:) отличается от желаемого; если
+// состояние ещё не известно (ни одного POWER: не приходило) — не шлём вслепую
+void megaLinkSendPowerSet(bool on);
 
 // Отправляет "META:<text>\n" — text без переводов строк, обрезается до разумной длины
 // под однострочный показ на OLED (см. MEGA_LINK_META_MAX_LEN в mega_link.cpp)

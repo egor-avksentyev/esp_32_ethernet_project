@@ -154,6 +154,20 @@ constexpr int kLiveWsBinQueueLen = 1; // всегда только самый с
                                       // глубину очереди (переполнение = "есть новее, этот не нужен")
 static QueueHandle_t gLiveWsBinQueue = nullptr;
 
+// Found live (2026-12-17, voice assistant): всё выше — широковещательная рассылка ВСЕМ
+// подключённым клиентам. Ответ голосового ассистента (voice_assistant.cpp) должен уйти ТОЛЬКО
+// тому клиенту, что вёл конкретную запись — остальные клиенты (другой кноб, открытая вкладка
+// браузера) не должны его увидеть. Отдельная очередь с явным clientNum вместо добавления поля в
+// LiveWsOutMsg — та уже прочно завязана на "разослать всем" (dispatchLiveWsMsg()), городить туда
+// необязательный target только ради одного редкого типа сообщения было бы лишним усложнением.
+struct LiveWsTargetedMsg {
+  uint8_t clientNum;
+  uint16_t len;
+  uint8_t* data; // heap, освобождается в liveWsTaskFn()
+};
+constexpr int kLiveWsTargetedQueueLen = 4; // редкое событие — один ответ ассистента за раз
+static QueueHandle_t gLiveWsTargetedQueue = nullptr;
+
 // Найдено живьём (2026-10-21, через добавленное логирование CONNECTED/DISCONNECTED выше и
 // "live WS queue full, dropped N message(s)"): настоящая причина разрывов у кноба — не сигнал
 // и не частота его собственных "cmd:", а то, что КАЖДЫЙ клиент этого сокета безусловно получал
@@ -220,6 +234,23 @@ static void enqueueLiveWs(bool binary, const uint8_t* src, size_t len) {
       lastDropLogMs = now;
       dropsSinceLog = 0;
     }
+  }
+}
+
+static void enqueueLiveWsTargeted(uint8_t clientNum, const uint8_t* src, size_t len) {
+  if (!gLiveWsTargetedQueue || len == 0) {
+    return;
+  }
+  uint8_t* copy = (uint8_t*)malloc(len);
+  if (!copy) {
+    Serial.println("[web] live WS targeted: malloc failed, dropping message");
+    return;
+  }
+  memcpy(copy, src, len);
+  LiveWsTargetedMsg msg{clientNum, (uint16_t)len, copy};
+  if (xQueueSend(gLiveWsTargetedQueue, &msg, 0) != pdTRUE) {
+    free(copy);
+    Serial.println("[web] live WS targeted queue full, dropping message");
   }
 }
 
@@ -303,6 +334,15 @@ static void dispatchLiveWsMsg(const LiveWsOutMsg& msg) {
     if (msg.binary && !gClientWantsBinary[num]) {
       continue; // this client opted out of the OLED mirror — see its own comment above
     }
+    if (voiceAssistantIsRecordingClient(num)) {
+      // Найдено живьём (2026-12-17): see voiceAssistantIsRecordingClient()'s own comment
+      // (voice_assistant.h) — this client is busy uploading a continuous ~32KB/s voice stream
+      // over this same weak-Wi-Fi link right now; competing with it for bandwidth on every
+      // routine status/menu push was what actually caused "STUCK in sendTXT"/connection drops
+      // mid-recording. Just skip this client for this one broadcast — it resumes getting pushes
+      // again the moment the recording ends (assistant:stop/disconnect), nothing to restore.
+      continue;
+    }
     gWsCurrentStep = msg.binary ? "sendBIN" : "sendTXT";
     gWsStepStartMs = millis();
     bool ok = liveWsServer.sendFrameNonBlocking(num, msg.binary, msg.data, msg.len,
@@ -345,12 +385,33 @@ static void liveWsTaskFn(void*) {
     while (xQueueReceive(gLiveWsTextQueue, &msg, 0) == pdTRUE) {
       dispatchLiveWsMsg(msg);
       free(msg.data);
+      // Найдено живьём (2026-12-17, через voice_audio_link кноба — новый WS-клиент на этом же
+      // порту стабильно не мог подключиться, таймаут ровно на WEBSOCKETS_TCP_TIMEOUT): пока этот
+      // while вычерпывает всю очередь, liveWsServer.loop() (а с ним handleNewClients() — приём
+      // НОВЫХ TCP-подключений) не вызывается вообще — он стоит только в начале внешнего for(;;).
+      // dispatchLiveWsMsg() может стоить до kSlowClientKickMs на каждого подключённого клиента;
+      // пока client #0 (кноб) в полосе "slow" (лог показывает это пачками по 15-20с), всё это
+      // время никто не принимает новый сокет — он просто висит до собственного клиентского
+      // таймаута. Дёргаем .loop() снова между сообщениями — сам по себе он дешёвый (неблокирующий
+      // accept/heartbeat, см. класс выше), так что это не нагружает цикл заметно.
+      liveWsServer.loop();
     }
 
     LiveWsOutMsg binMsg;
     if (xQueueReceive(gLiveWsBinQueue, &binMsg, 0) == pdTRUE) {
       dispatchLiveWsMsg(binMsg);
       free(binMsg.data);
+    }
+
+    LiveWsTargetedMsg targetedMsg;
+    if (xQueueReceive(gLiveWsTargetedQueue, &targetedMsg, 0) == pdTRUE) {
+      if (liveWsServer.clientIsConnected(targetedMsg.clientNum)) {
+        gWsCurrentStep = "sendTXT (targeted)";
+        gWsStepStartMs = millis();
+        liveWsServer.sendFrameNonBlocking(targetedMsg.clientNum, false, targetedMsg.data,
+                                           targetedMsg.len, kSlowClientKickMs);
+      }
+      free(targetedMsg.data);
     }
 
     gWsCurrentStep = "idle";
@@ -2927,8 +2988,8 @@ static void handleLiveWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size
   }
   // "assistant:start"/"assistant:stop" — тот же протокольный приём, что и "mirror:on"/"mirror:off"
   // ниже: простой текстовый сигнал вперемешку с "cmd:"-командами на этом же сокете, не JSON и не
-  // под префиксом "cmd:". Шлёт кноб (esp32_link.cpp, esp32LinkStartAssistantAudio()/
-  // esp32LinkStopAssistantAudio()), см. voice_assistant.h за полным протоколом.
+  // под префиксом "cmd:". Шлёт кноб (voice_audio_link.cpp, через esp32LinkSendFrameNonBlocking()),
+  // см. voice_assistant.h за полным протоколом.
   if (voiceAssistantHandleTextMessage(num, payload, length)) {
     return;
   }
@@ -3378,6 +3439,13 @@ void webControlBroadcastText(const char* type, const char* text) {
   enqueueLiveWs(false, (const uint8_t*)msg.c_str(), msg.length());
 }
 
+// Голосовой ассистент (voice_assistant.cpp) — тот же приём JSON, что и webControlBroadcastText(),
+// но ТОЛЬКО одному клиенту (тому, что вёл запись), не всем разом.
+void webControlSendToClient(uint8_t clientNum, const char* type, const char* text) {
+  String msg = "{\"type\":\"" + String(type) + "\",\"text\":\"" + jsonEscape(String(text)) + "\"}";
+  enqueueLiveWsTargeted(clientNum, (const uint8_t*)msg.c_str(), msg.length());
+}
+
 // Найдено живьём (2026-10-21, Playwright-сессия): `server.handleClient()` (WebServer.h,
 // синхронная/блокирующая библиотека — та же причина, по которой motor_ws/liveWs вообще
 // появились, см. их собственные комментарии) изредка занимала ~400мс на один HTTP-запрос
@@ -3466,6 +3534,7 @@ void webControlBegin() {
 
   gLiveWsTextQueue = xQueueCreate(kLiveWsTextQueueLen, sizeof(LiveWsOutMsg));
   gLiveWsBinQueue = xQueueCreate(kLiveWsBinQueueLen, sizeof(LiveWsOutMsg));
+  gLiveWsTargetedQueue = xQueueCreate(kLiveWsTargetedQueueLen, sizeof(LiveWsTargetedMsg));
   // Core 0 — тот же, что уже использует arylicPollTask (arylic_metadata.cpp) под аналогичные
   // фоновые сетевые задачи; loop() (UART к Меге) остаётся на core 1 (ARDUINO_RUNNING_CORE), сам
   // HTTP-сервер теперь тоже на core 0 — см. webControlTaskFn ниже

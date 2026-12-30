@@ -21,6 +21,17 @@ static float megaTemps[3] = {-127.0f, -127.0f, -127.0f}; // TEMP_SENSOR_INVALID 
 static bool megaVoltageKnown = false;
 static int megaVoltage = 0;
 
+// Кэш последнего SETTINGS: (голосовой ассистент, 2026-12-18) — та же строка, что уже
+// безусловно пробрасывается дальше на WS83 как есть (webControlBroadcastText("settings", ...)
+// ниже), здесь ДОПОЛНИТЕЛЬНО разбирается на поля, чтобы voice_assistant.cpp могло дать Claude
+// текущее состояние Bass/High/Volume/Source/EQ/Color/Bypass/VU Meter в контексте (см.
+// esp32_link.cpp Mega-репозитория, SETTINGS: — командная цель каждого пункта, не живые
+// показания потенциометра — ровно то, что нужно для контекста "сейчас стоит X")
+static bool megaSettingsKnown = false;
+static int megaBassDb = 0, megaHighDb = 0, megaVolumePercent = 0;
+static int megaSourceIdx = 0, megaEqIdx = 0, megaColorIdx = 0;
+static bool megaBypassOn = false, megaVuMeterOn = false;
+
 // Построчный приём — тот же приём, что esp32LinkPoll() на стороне Mega (esp32_link.cpp):
 // копим байты в статический буфер, разбираем по '\n', отбрасываем '\r'
 static void handleMegaLine(char* line) {
@@ -55,6 +66,41 @@ static void handleMegaLine(char* line) {
     webControlBroadcastText("menu", line + 5);
   } else if (strncmp(line, "SETTINGS:", 9) == 0) {
     webControlBroadcastText("settings", line + 9);
+    // Голосовой ассистент (2026-12-18) — тот же парсинг восьми чисел, что уже делает
+    // handleSettingsMessage() на кнобе (esp32_link.cpp KnobControl-репозитория), но здесь, на
+    // компаньоне, чтобы voice_assistant.cpp's buildContextBlock() могло дать Claude текущее
+    // состояние без похода на кноб. Разобранное целиком, без частичного состояния при битой
+    // строке — тот же принцип, что у TEMP: выше
+    {
+      int values[8];
+      bool ok = true;
+      char* p = line + 9;
+      for (uint8_t i = 0; i < 8 && ok; i++) {
+        char* sep = (i < 7) ? strchr(p, ':') : nullptr;
+        if (i < 7 && !sep) {
+          ok = false;
+          break;
+        }
+        if (sep) {
+          *sep = '\0';
+        }
+        values[i] = atoi(p);
+        if (sep) {
+          p = sep + 1;
+        }
+      }
+      if (ok) {
+        megaSettingsKnown = true;
+        megaBassDb = values[0];
+        megaHighDb = values[1];
+        megaVolumePercent = values[2];
+        megaSourceIdx = values[3];
+        megaEqIdx = values[4];
+        megaColorIdx = values[5];
+        megaBypassOn = values[6] != 0;
+        megaVuMeterOn = values[7] != 0;
+      }
+    }
   } else if (strncmp(line, "MUTE:", 5) == 0) {
     webControlBroadcastText("mute", line + 5);
   } else if (strncmp(line, "STREAMER:", 9) == 0) {
@@ -98,6 +144,76 @@ void megaLinkSendVolumeSeek(int percent) {
   MegaSerial.print("CMD:V");
   MegaSerial.print(percent);
   MegaSerial.print('\n');
+}
+
+void megaLinkSendBassSeek(int db) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:B");
+  MegaSerial.print(db);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendHighSeek(int db) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:H");
+  MegaSerial.print(db);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendSourceSelect(int index) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:O");
+  MegaSerial.print(index);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendEqSelect(int index) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:Q");
+  MegaSerial.print(index);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendColorSelect(const char* name) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:C");
+  MegaSerial.print(name);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendVuMeter(bool on) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:N");
+  MegaSerial.print(on ? '1' : '0');
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendBypass(bool on) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:Y");
+  MegaSerial.print(on ? '1' : '0');
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendRingBrightness(int percent) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:G");
+  MegaSerial.print(percent);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendDisplayBrightness(int percent) {
+  MegaMutexGuard g;
+  MegaSerial.print("CMD:I");
+  MegaSerial.print(percent);
+  MegaSerial.print('\n');
+}
+
+void megaLinkSendPowerSet(bool on) {
+  if (!megaPowerKnown || megaPoweredOn == on) {
+    return; // Уже в нужном состоянии (или оно ещё не известно) — не дёргаем переключатель
+  }
+  megaLinkSendCommand('P');
 }
 
 void megaLinkSendMetadata(const char* text) {
@@ -193,3 +309,13 @@ bool megaLinkVoltageKnown() {
 int megaLinkVoltage() {
   return megaVoltage;
 }
+
+bool megaLinkSettingsKnown() { return megaSettingsKnown; }
+int megaLinkBassDb() { return megaBassDb; }
+int megaLinkHighDb() { return megaHighDb; }
+int megaLinkVolumePercent() { return megaVolumePercent; }
+int megaLinkSourceIdx() { return megaSourceIdx; }
+int megaLinkEqIdx() { return megaEqIdx; }
+int megaLinkColorIdx() { return megaColorIdx; }
+bool megaLinkBypassOn() { return megaBypassOn; }
+bool megaLinkVuMeterOn() { return megaVuMeterOn; }
