@@ -37,3 +37,9 @@ void webControlBroadcastFrame(const uint8_t* buf, size_t len);
 // Фаза 4, см. mega_link.h) сразу по получении, не дожидаясь следующего тика
 // liveWsBroadcastPoll(). Ничего не делает, если ни один клиент не подключён
 void webControlBroadcastText(const char* type, const char* text);
+
+// Тот же приём JSON, что webControlBroadcastText(), но ТОЛЬКО одному клиенту (по clientNum), не
+// всем подключённым разом — используется голосовым ассистентом (voice_assistant.cpp), чтобы
+// ответ увидел только тот клиент, что вёл конкретную запись. Ничего не делает, если этот клиент
+// уже не подключён.
+void webControlSendToClient(uint8_t clientNum, const char* type, const char* text);
