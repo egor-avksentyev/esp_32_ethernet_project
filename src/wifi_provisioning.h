@@ -32,3 +32,20 @@ void wifiProvisioningBegin();
 // обычная работа и провижининг взаимоисключающие (нет подключения к реальной сети — нечего
 // делать обычным модулям)
 void wifiProvisioningPoll();
+
+// Для rgb_status.cpp — true с момента wifiProvisioningBegin() и до ESP.restart() в handleSave()
+// (устройство никогда не "выходит" из этого состояния иначе, кроме перезагрузки)
+bool wifiProvisioningIsActive();
+
+// Для rgb_status.cpp — true с момента, когда arylicProvisionWifiIfInSetupMode()
+// (arylic_metadata.cpp) УБЕДИЛАСЬ, что временная точка настройки Arylic реально видна, и
+// начинает в неё вступать, и до ESP.restart() несколькими строками ниже в handleSave() —
+// короткое окно в несколько секунд
+bool wifiProvisioningIsSharingArylicCreds();
+
+// Вызывать ровно из этой точки в arylicProvisionWifiIfInSetupMode() (сразу после подтверждения
+// "вижу его точку настройки"), не раньше — раньше этот флаг выставлялся сразу в handleSave(),
+// до того как вообще было известно, стоит ли Arylic в этот момент в режиме настройки; из-за
+// этого синий загорался на каждый сброс, даже если Arylic в нём не нуждался (живая жалоба
+// 2026-12-31: "синий загорается в момент ввода кредов, а не когда он начал передавать Arylic")
+void wifiProvisioningMarkSharingArylicCreds();

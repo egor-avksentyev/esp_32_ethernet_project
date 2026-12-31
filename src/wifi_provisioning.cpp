@@ -2,6 +2,7 @@
 #include "wifi_setup.h"
 #include "arylic_metadata.h"
 #include "config.h"
+#include "rgb_status.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
@@ -9,6 +10,10 @@
 static WebServer server(80);
 static DNSServer dnsServer;
 static const byte DNS_PORT = 53;
+
+// rgb_status.cpp — см. wifiProvisioningIsActive()/wifiProvisioningIsSharingArylicCreds() ниже
+static bool provisioningActive = false;
+static bool sharingArylicCreds = false;
 
 static void handleRoot() {
   // Блокирует на пару секунд — приемлемо здесь: это разовая настройка, не горячий путь
@@ -56,13 +61,18 @@ static void handleSave() {
   // Параллельно пробуем передать те же креды и Arylic, если он тоже сейчас в режиме настройки
   // (общий сброс сбрасывает обоих разом, см. handleFactoryReset() в web_control.cpp) — чтобы
   // пользователю никогда не пришлось открывать приложение 4stream/ForStream отдельно для этого.
-  // Best-effort: если Arylic не сбрасывался заодно — тихо ничего не делает за долю секунды
+  // Best-effort: если Arylic не сбрасывался заодно — тихо ничего не делает за долю секунды.
+  // Синий индикатор (wifiProvisioningMarkSharingArylicCreds()) включается ИЗНУТРИ этой функции,
+  // как только она сама убедится, что точка настройки Arylic реально видна — не отсюда (раньше
+  // флаг выставлялся прямо здесь, ДО проверки, из-за чего синий загорался при каждом сбросе,
+  // даже если Arylic в этот момент не нуждался в кредах вообще)
   arylicProvisionWifiIfInSetupMode(ssid.c_str(), password.c_str());
   delay(1000); // тот же запас, что и раньше, перед тем как рвать сеть перезагрузкой
   ESP.restart();
 }
 
 void wifiProvisioningBegin() {
+  provisioningActive = true;
   // AP_STA, не чистый AP — WiFi.scanNetworks() в handleRoot() требует активный STA-радио,
   // даже если он ни к чему не подключается в этом режиме
   WiFi.mode(WIFI_AP_STA);
@@ -84,4 +94,22 @@ void wifiProvisioningBegin() {
 void wifiProvisioningPoll() {
   dnsServer.processNextRequest();
   server.handleClient();
+}
+
+bool wifiProvisioningIsActive() {
+  return provisioningActive;
+}
+
+bool wifiProvisioningIsSharingArylicCreds() {
+  return sharingArylicCreds;
+}
+
+void wifiProvisioningMarkSharingArylicCreds() {
+  sharingArylicCreds = true;
+  // rgbStatusPoll() обычно вызывается из loop() ПОСЛЕ wifiProvisioningPoll() — но вся цепочка
+  // handleSave() -> arylicProvisionWifiIfInSetupMode() -> сюда выполняется синхронно ВНУТРИ
+  // wifiProvisioningPoll() (через server.handleClient()) и блокирует до самого ESP.restart() в
+  // handleSave(), так что loop() ни разу не доходит до rgbStatusPoll(), пока это отрабатывает.
+  // Явный вызов здесь — дальше можно не трогать, следующих решений до рестарта нет
+  rgbStatusPoll();
 }
