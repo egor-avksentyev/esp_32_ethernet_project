@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <cstring>
 #include <esp_heap_caps.h>
@@ -78,6 +79,16 @@ uint8_t *gRecordingBuf = nullptr;
 size_t gRecordingLen = 0;
 bool gRecording = false;
 uint8_t gRecordingClientNum = 0; // имеет смысл только пока gRecording == true
+
+// Диагностика живого бага (2026-12-31) — кноб стабильно упирается в затор при отправке звука
+// (~7КБ/с реально доходит против нужных ~32КБ/с), независимо от размера куска. Раз это,
+// возможно, компаньон не успевает ВЫЧИТЫВАТЬ входящие бинарные фреймы достаточно часто — меряем
+// здесь реальную скорость приёма и, отдельно, разрывы между соседними чанками (если где-то между
+// двумя чанками внезапно проходит гораздо больше времени, чем обычно — это укажет ровно на то
+// место в коде компаньона, где он завис и не вызывал liveWsServer.loop())
+unsigned long gRecordingStartMs = 0;
+unsigned long gLastChunkMs = 0;
+unsigned int gChunkCount = 0;
 
 // Живой тайминг (2026-12-20) показал ~2.9с хендшейка внутри claudeRespond() — эта часть
 // (переиспользование соединения МЕЖДУ итерациями ОДНОГО tool-use цикла, см. там же) безопасна
@@ -726,9 +737,20 @@ bool voiceAssistantHandleTextMessage(uint8_t clientNum, const uint8_t *payload, 
       Serial.println("[voice] assistant:start ignored — no recording buffer (alloc failed)");
       return true;
     }
+    // Найдено живьём (2026-12-31): WiFi.setSleep(false) на компаньоне (wifi_setup.cpp) вызывается
+    // РОВНО ОДИН РАЗ, при подключении — без периодического переприменения, в отличие от кноба
+    // (wifi_driver.cpp, там его переприменяют каждые 30с именно из-за того, что оно может
+    // незаметно включиться обратно само). За долгий аптайм сон вполне мог тихо вернуться и
+    // остаться — стабильные ~160мс на КАЖДОЙ попытке отправки аудио-кадра на стороне кноба (не
+    // изредка, а постоянно, весь сеанс) — классический почерк именно этого. Переприменяем явно
+    // здесь же, в момент начала записи — симметрично фиксу на кнобе.
+    WiFi.setSleep(false);
     gRecording = true;
     gRecordingClientNum = clientNum;
     gRecordingLen = 0;
+    gRecordingStartMs = millis();
+    gLastChunkMs = gRecordingStartMs;
+    gChunkCount = 0;
     Serial.printf("[voice] client #%u started an assistant recording\n", clientNum);
     return true;
   }
@@ -763,6 +785,23 @@ void voiceAssistantHandleBinaryChunk(uint8_t clientNum, const uint8_t *payload, 
   if (!gRecording || clientNum != gRecordingClientNum) {
     return; // не активная запись этого клиента — например, случайный бинарный фрейм откуда-то ещё
   }
+  unsigned long now = millis();
+  unsigned long gap = now - gLastChunkMs;
+  gChunkCount++;
+  // Ожидаемый шаг между чанками — ~32-64мс (зависит от размера чанка на кнобе); что-то заметно
+  // большее — признак, что КОМПАНЬОН сам не вызывал liveWsServer.loop() (а значит и не читал
+  // этот сокет) всё это время, не кноб тормозит с отправкой
+  if (gap > 150) {
+    Serial.printf("[voice] gap %lums before chunk #%u (компаньон не вычитывал сокет это время?)\n",
+                  gap, gChunkCount);
+  }
+  gLastChunkMs = now;
+  if (gChunkCount % 10 == 0) {
+    unsigned long elapsed = now - gRecordingStartMs;
+    float kbps = elapsed > 0 ? (gRecordingLen / 1024.0f) / (elapsed / 1000.0f) : 0;
+    Serial.printf("[voice] throughput so far: %u bytes over %lums = %.1f KB/s\n",
+                  (unsigned)gRecordingLen, elapsed, kbps);
+  }
   size_t spaceLeft = kMaxRecordingBytes - gRecordingLen;
   if (spaceLeft == 0) {
     return; // уже на потолке — молча не дописываем дальше; "assistant:stop" всё равно отработает
@@ -783,4 +822,8 @@ void voiceAssistantHandleClientDisconnected(uint8_t clientNum) {
 bool voiceAssistantIsRecordingClient(uint8_t clientNum) {
   return (gRecording && clientNum == gRecordingClientNum) ||
          (gPipelineBusy && clientNum == gPipelineBusyClientNum);
+}
+
+bool voiceAssistantIsAnyBusy() {
+  return gRecording || gPipelineBusy;
 }

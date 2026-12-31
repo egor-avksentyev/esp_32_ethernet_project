@@ -70,3 +70,7 @@ void voiceAssistantHandleClientDisconnected(uint8_t clientNum);
 // ("assistant:stop"). Защита раньше кончалась ровно в этот момент, оставляя клиента без неё
 // именно тогда, когда компаньон сам занят медленными сетевыми вызовами.
 bool voiceAssistantIsRecordingClient(uint8_t clientNum);
+
+// То же самое, но не привязано к конкретному клиенту — для rgb_status.cpp, которому важен сам
+// факт "ассистент сейчас чем-то занят" (запись и/или Deepgram/Claude), а не который клиент.
+bool voiceAssistantIsAnyBusy();

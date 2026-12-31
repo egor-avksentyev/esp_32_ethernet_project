@@ -41,6 +41,16 @@ void megaLinkPoll();
 bool megaLinkPowerKnown();
 bool megaLinkIsPoweredOn();
 
+// true, если хоть одна строка (любая, не только конкретного типа) пришла от Mega за последние
+// MEGA_LINK_ALIVE_TIMEOUT_MS (config.h) — для rgb_status.cpp. В отличие от megaLinkPowerKnown()
+// (который остаётся true навсегда после первого сообщения, даже если Mega потом замолчала) —
+// это именно живой индикатор "сейчас отвечает", не "хоть раз отвечала"
+bool megaLinkIsAlive();
+
+// Диагностика для rgb_status.cpp — сколько мс назад пришла последняя строка (любая), 0xFFFFFFFF
+// пока не было ещё ни одной с момента загрузки этого ESP32
+unsigned long megaLinkMsSinceLastLine();
+
 // Температуры трёх ламп (см. TEMP: в esp32_link.h Mega-репозитория) — TEMP_SENSOR_INVALID
 // там же (-127.0), если конкретный датчик не отвечает. Валидно смотреть только после того,
 // как пришло хотя бы одно сообщение TEMP: (изначально все три — тот же сентинел -127.0)

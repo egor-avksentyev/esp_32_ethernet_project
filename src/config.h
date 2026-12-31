@@ -30,6 +30,18 @@
 #define FRAME_MIRROR_RX_PIN 4
 #define FRAME_MIRROR_BAUD 500000 // Должно совпадать с FRAME_MIRROR_BAUD в hardware_settings.h Mega-репозитория
 
+// --- Встроенный RGB-светодиод платы (rgb_status.h/.cpp) ---
+// GPIO38 — одиночный WS2812B на Waveshare ESP32-S3-DEV-KIT-N16R8, подтверждено пинаутом для
+// этой серии плат (circuitstate.com, "Waveshare ESP32-S3-DEV-KIT-NxR8 Pinout Diagram"), сверено
+// с независимыми отчётами по той же N16R8-плате. Драйвится встроенной в Arduino-ESP32
+// neopixelWrite() — отдельная библиотека не нужна для одного пикселя.
+#define RGB_STATUS_PIN 38
+
+// Сколько мс без НИ ОДНОЙ строки от Mega (любой, не только конкретного типа) считается
+// "связь пропала" (rgb_status.cpp) — megaLinkPoll() вызывается из loop() каждую итерацию, а не
+// по таймеру, так что это именно порог тишины, а не период опроса
+#define MEGA_LINK_ALIVE_TIMEOUT_MS 3000UL
+
 // --- Веб-страница управления (web_control.h/.cpp) ---
 #define WEB_SERVER_PORT 80
 

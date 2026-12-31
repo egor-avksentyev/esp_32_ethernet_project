@@ -1,6 +1,7 @@
 #include "arylic_metadata.h"
 #include "config.h"
 #include "wifi_setup.h"
+#include "wifi_provisioning.h"
 #include "mega_link.h"
 #include <ctype.h>
 #include <WiFi.h>
@@ -22,8 +23,18 @@ static SemaphoreHandle_t stateMutex = nullptr;
 
 struct MutexGuard {
   SemaphoreHandle_t handle;
-  explicit MutexGuard(SemaphoreHandle_t h) : handle(h) { xSemaphoreTake(handle, portMAX_DELAY); }
-  ~MutexGuard() { xSemaphoreGive(handle); }
+  explicit MutexGuard(SemaphoreHandle_t h) : handle(h) {
+    // Найдено живьём (2026-12-31): rgb_status.cpp стал первым вызывающим, который читает
+    // arylicIsReachable() ДО того, как arylicMetadataInitMutex() вообще успела отработать
+    // (режим провижининга Wi-Fi — там arylicMetadataBegin() никогда не вызывается) —
+    // xSemaphoreTake(nullptr, ...) падал ассертом FreeRTOS и уводил плату в краш-луп.
+    // handle==nullptr означает "опрос ещё не начинался" — читать статики без настоящего
+    // мьютекса в этот момент безопасно, писать в них в это же время просто некому
+    if (handle) xSemaphoreTake(handle, portMAX_DELAY);
+  }
+  ~MutexGuard() {
+    if (handle) xSemaphoreGive(handle);
+  }
 };
 
 // ПОПЫТКА объединить getPlayerStatus (опрос) и setPlayerCmd (команды с кнопок) на один общий
@@ -385,6 +396,9 @@ void arylicProvisionWifiIfInSetupMode(const char* homeSsid, const char* homePass
     return;
   }
   Serial.println("[arylic] вижу его временную точку настройки — пробую передать домашние креды напрямую, без 4stream");
+  // Синий индикатор (rgb_status.cpp) — ровно с этого момента, не раньше (см.
+  // wifiProvisioningMarkSharingArylicCreds() за тем, почему не из handleSave())
+  wifiProvisioningMarkSharingArylicCreds();
   if (!homeSeen) {
     Serial.println("[arylic] домашняя сеть не попалась в этом же скане — использую дефолт (канал 1, WPA2PSK/AES)");
   }
@@ -999,5 +1013,14 @@ void arylicMetadataBegin() {
   // 12288 вместо дефолтных 8192 — TLS-хендшейк (mbedTLS) внутри HTTPClient/WiFiClientSecure
   // требователен к стеку, а перезагрузки на предыдущей версии (опрос прямо в loop(), общий
   // стек с веб-сервером) похожи на нехватку именно этого
-  xTaskCreatePinnedToCore(arylicPollTask, "arylic_poll", 12288, nullptr, 1, nullptr, 0);
+  //
+  // Ядро 1, не 0 (найдено живьём 2026-12-31, расследование диско-ннектов голосового ассистента
+  // при каждой записи) — раньше сидел на том же ядре 0, что и liveWsTaskFn (web_control.cpp),
+  // который обслуживает голосовой WS-канал с кнобом. TLS-рукопожатие здесь — реальная
+  // CPU-нагрузка (крипто-вычисления), не просто ожидание сети, и таймаут хендшейка до 8с —
+  // достаточно долго, чтобы при неудачном стечении обстоятельств не отдавать CPU ядру 0 ровно
+  // тогда, когда liveWsTaskFn должен вычитывать входящий поток аудио от кноба. weatherPollTask
+  // уже живёт на ядре 1 (weather.cpp) — опросные HTTP-задачи там не создают риска для
+  // латентно-чувствительного WS-канала
+  xTaskCreatePinnedToCore(arylicPollTask, "arylic_poll", 12288, nullptr, 1, nullptr, 1);
 }

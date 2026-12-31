@@ -32,9 +32,15 @@ static int megaBassDb = 0, megaHighDb = 0, megaVolumePercent = 0;
 static int megaSourceIdx = 0, megaEqIdx = 0, megaColorIdx = 0;
 static bool megaBypassOn = false, megaVuMeterOn = false;
 
+// rgb_status.cpp — живой индикатор "связь с Mega сейчас есть", см. megaLinkIsAlive() ниже
+static unsigned long lastMegaLineMillis = 0;
+static bool megaLineEverSeen = false;
+
 // Построчный приём — тот же приём, что esp32LinkPoll() на стороне Mega (esp32_link.cpp):
 // копим байты в статический буфер, разбираем по '\n', отбрасываем '\r'
 static void handleMegaLine(char* line) {
+  megaLineEverSeen = true;
+  lastMegaLineMillis = millis(); // любая строка, не только распознанный префикс ниже
   if (strncmp(line, "POWER:", 6) == 0 && (line[6] == '0' || line[6] == '1') && line[7] == '\0') {
     megaPowerKnown = true;
     megaPoweredOn = (line[6] == '1');
@@ -289,6 +295,15 @@ void megaLinkPoll() {
 
 bool megaLinkPowerKnown() {
   return megaPowerKnown;
+}
+
+bool megaLinkIsAlive() {
+  return megaLineEverSeen && (millis() - lastMegaLineMillis < MEGA_LINK_ALIVE_TIMEOUT_MS);
+}
+
+unsigned long megaLinkMsSinceLastLine() {
+  if (!megaLineEverSeen) return 0xFFFFFFFFUL;
+  return millis() - lastMegaLineMillis;
 }
 
 bool megaLinkIsPoweredOn() {

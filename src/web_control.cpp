@@ -376,7 +376,22 @@ static void dispatchLiveWsMsg(const LiveWsOutMsg& msg) {
 // зеркала может задержать СЛЕДУЮЩУЮ итерацию не более чем на время своей ОДНОЙ отправки,
 // а не накапливаться впереди данных кноба бесконечно.
 static void liveWsTaskFn(void*) {
+  // Диагностика живого бага (2026-12-31) — прямое, а не косвенное измерение: засекаем разрыв
+  // между НАЧАЛАМИ соседних итераций этой самой задачи. Если задача сама не crutится достаточно
+  // часто (что бы её ни тормозило — другая задача на том же ядре, застрявший dispatchLiveWsMsg()
+  // и т.п.), это будет видно здесь напрямую, а не по косвенным симптомам на стороне кноба.
+  // Печатаем только пока идёт голосовая запись — не замусоривать лог в обычном режиме.
+  unsigned long lastLoopTopMs = millis();
   for (;;) {
+    unsigned long loopTopMs = millis();
+    if (voiceAssistantIsAnyBusy()) {
+      unsigned long gap = loopTopMs - lastLoopTopMs;
+      if (gap > 50) {
+        Serial.printf("[ws-loop-gap] %lums since previous liveWsTaskFn iteration\n", gap);
+      }
+    }
+    lastLoopTopMs = loopTopMs;
+
     gWsCurrentStep = "liveWsServer.loop()";
     gWsStepStartMs = millis();
     liveWsServer.loop();

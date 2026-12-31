@@ -11,6 +11,7 @@
 #include "frame_mirror.h"
 #include "voice_assistant.h"
 #include "weather.h"
+#include "rgb_status.h"
 
 // true, пока идёт настройка Wi-Fi (своя точка доступа, см. wifi_provisioning.h) — обычная
 // работа (веб-управление/метадата) в этом режиме не имеет смысла, реальной сети ещё нет
@@ -109,6 +110,7 @@ static void runPendingFactoryReset() {
 void setup() {
   Serial.begin(115200);
   gStepStartMs = millis();
+  rgbStatusBegin(); // до любой другой логики — светодиод должен работать во всех ветках ниже
   xTaskCreate(watchdogTaskFn, "hangwatch", 2048, nullptr, 1, nullptr);
   megaLinkBegin();
 
@@ -139,6 +141,7 @@ void setup() {
 void loop() {
   if (provisioning) {
     wifiProvisioningPoll();
+    rgbStatusPoll();
     return;
   }
   timedStep("wifiSetupMaintain", wifiSetupMaintain);
@@ -146,5 +149,6 @@ void loop() {
   timedStep("megaLinkPoll", megaLinkPoll);
   timedStep("motorWsPoll", motorWsPoll);
   timedStep("frameMirrorPoll", frameMirrorPoll);
+  timedStep("rgbStatusPoll", rgbStatusPoll);
   logHeapIfDue();
 }
